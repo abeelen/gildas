@@ -545,6 +545,9 @@ def get_release_build_commands(release_name, missing_only=False, dockerfile="doc
     for section, known, latest, with_piic in specs:
         if not known:
             continue
+        # Skip Alpine PIIC: PIIC is a pre-built glibc binary, not compatible with Alpine/musl
+        if alpine and with_piic:
+            continue
         cmd = _docker_cmd(sets.gildas, ag, sets.piic, ap, release_name, with_piic=with_piic, dockerfile=dockerfile, tag_latest=latest, imager=expected)
         if not cmd:
             continue
@@ -582,10 +585,14 @@ def get_build_commands(missing_only=False, dockerfile="docker/Dockerfile.alpine"
     g = sorted(set(sets.gildas) | set(sets.archived_gildas), key=_release_sort_key)
     p = sorted((set(sets.piic) | set(sets.archived_piic)) & (set(sets.gildas) | set(sets.archived_gildas)), key=_release_sort_key)
     cmds = []
+    alpine = dockerfile.endswith("alpine")
     for rel in sets.all_releases():
         gl = pl = tag_latest if tag_latest is not None else None
         if tag_latest is None:
             gl, pl = rel == (g[-1] if g else None), rel == (p[-1] if p else None)
+        # Skip Alpine PIIC: PIIC is a pre-built glibc binary, not compatible with Alpine/musl
+        if alpine and pl:
+            continue
         cmds += get_release_build_commands(rel, missing_only, dockerfile, gl, sets, pl, include_archive, archive_gildas, imager_version)
     return cmds
 
@@ -612,19 +619,18 @@ def natif_command(release, sets, dockerfile="docker/Dockerfile.alpine", imager_v
     """
     if release not in set(sets.gildas) | set(sets.archived_gildas):
         return None
-    has_piic = release in sets.piic or release in sets.archived_piic
+    # Skip PIIC for native Alpine: PIIC is a pre-built glibc binary, not built from source on Alpine/musl
+    has_piic = False
     imager_version = imager_version or imager_version_for_release(release)
     env = [f"SINGULARITYENV_GILDAS_RELEASE={shlex.quote(release)}", f"SINGULARITYENV_IMAGER_VERSION={shlex.quote(imager_version)}"]
     if imager_version == IMAGER_NONE:
         env.append("SINGULARITYENV_WITH_IMAGER=0")
     if release not in sets.gildas:
         env.append(f"SINGULARITYENV_GILDAS_URL={GILDAS_ARCHIVE_URL}")
-    if has_piic and release not in sets.piic:
-        env.append(f"SINGULARITYENV_PIIC_URL={PIIC_ARCHIVE_URL}")
     # The only native recipe is Alpine. Keep the dockerfile argument for
     # API compatibility, but do not invent a Debian native artifact.
     alpine = True
-    piic = "-piic" if has_piic else ""
+    piic = ""  # PIIC not bundled on Alpine
     sif = f"gildas-{release}{piic}-native-alpine.sif"
     return NatifCommand(release, has_piic, f"{' '.join(env)} singularity build {sif} {NATIVE_DEF}", alpine, imager_version)
 
