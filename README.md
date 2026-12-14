@@ -28,12 +28,17 @@ session:
 xhost +SI:localuser:$(id -un)
 ```
 
-then add display access to the same commands — for Singularity only
-the X socket needs an explicit bind (`DISPLAY` passes through):
+then add display access to the same commands. For Singularity, bind the
+X socket (`DISPLAY` normally passes through):
 
 ```bash
-singularity run --bind /tmp/.X11-unix docker://abeelen/gildas:latest mapping
+singularity run docker://abeelen/gildas:latest mapping
 ```
+
+
+Use this form when `XAUTHORITY` is set to a readable host file. If it is
+unset, X11 clients normally use `~/.Xauthority`, which is available when
+Singularity binds your home directory.
 
 For Docker, define the full launcher once (X shared memory,
 cookie/Wayland passthrough, home mounted — Linux `/home` and macOS
@@ -64,10 +69,6 @@ gildas_docker imager
 PIIC programs need a `*-piic` image: same launcher pointed at
 `abeelen/gildas:latest-piic` (`gildas_docker piic`).
 
-(`DISPLAY` and `~/.Xauthority` pass through into Singularity
-automatically. The `atk-bridge` message some programs print is
-harmless noise.)
-
 ## Docker tags overview
 
 | Tag example             | Base   | Content       | Notes                         |
@@ -75,9 +76,7 @@ harmless noise.)
 | `latest-alpine`         | Alpine | GILDAS        | Rolling Alpine tag            |
 | `latest`                | Alpine | GILDAS        | Alias of `latest-alpine`      |
 | `jan26a-alpine`         | Alpine | GILDAS        | Specific release              |
-| `latest-piic-alpine`    | Alpine | GILDAS + PIIC | Rolling Alpine tag with PIIC  |
 | `latest-piic`           | Alpine | GILDAS + PIIC | Alias of `latest-piic-alpine` |
-| `jan26a-piic-alpine`    | Alpine | GILDAS + PIIC | Specific release with PIIC    |
 | `latest-debian`         | Debian | GILDAS        | Rolling Debian tag            |
 | `jan26a-debian`         | Debian | GILDAS        | Specific release, Debian      |
 | `latest-piic-debian`    | Debian | GILDAS + PIIC | Rolling Debian tag with PIIC  |
@@ -89,10 +88,10 @@ harmless noise.)
 
 ```bash
 # Any program, directly by name (piic needs a *-piic image).
-# The --bind is required: most programs need your X11 display.
-singularity run --bind /tmp/.X11-unix docker://abeelen/gildas:latest mapping
-singularity run --bind /tmp/.X11-unix docker://abeelen/gildas:latest-piic piic
-singularity run --bind /tmp/.X11-unix docker://abeelen/gildas:latest imager
+# X11 authorization may also need a bind; see Quick start.
+singularity run docker://abeelen/gildas:latest mapping
+singularity run docker://abeelen/gildas:latest-piic setsid -w piic
+singularity run docker://abeelen/gildas:latest imager
 ```
 
 Prebuilt SIFs are published on the
@@ -197,8 +196,17 @@ a wrapper is only created when it does not shadow a GILDAS program.)
         "Usage with Docker" above — `--ipc=host`, `DISPLAY` /
         `XAUTHORITY` / Wayland passthrough and the X socket mount are all
         required on cookie-authenticated or Wayland desktops. For
-        Singularity, `--bind /tmp/.X11-unix` suffices (`DISPLAY` passes
-        through). The `atk-bridge` message is harmless.
+        Singularity, bind `/tmp/.X11-unix` and ensure the X11
+        authorization file is accessible inside the container. If you see
+        `Authorization required`, use the explicit `XAUTHORITY` bind in
+        Quick start. The `atk-bridge` message is harmless.
+- **Alpine windows are distorted or fail with `BadAlloc` over X11**  \
+        Older Alpine images may have no fonts available. If the host has
+        fonts under `/usr/share/fonts`, bind them read-only with
+        `--bind /usr/share/fonts:/usr/share/fonts:ro`. Rebuilt Alpine
+        images include DejaVu fonts. For Slurm X11 forwarding, use the
+        display provided by `srun --x11`; the local X socket bind is not
+        needed for a forwarded TCP display.
 - **I do not see my local files inside the container**  \
         Check that your home directory (or relevant paths) are mounted with
         `--volume`.

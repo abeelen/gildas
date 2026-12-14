@@ -2,14 +2,11 @@
 
 ## `gildas_release.py`
 
-Inspects the upstream GILDAS/PIIC trees and Docker Hub tags for
-`abeelen/gildas`, then prints ready-to-run `docker build` / `docker
-push` commands for the `gildas` and `gildas-piic` targets. It fills
-`GILDAS_URL` / `PIIC_URL` for archived releases, drops empty build
-args, and keeps `latest*` per family (`latest-alpine` for GILDAS,
-`latest-piic-alpine` for GILDAS+PIIC, plus the unsuffixed aliases).
-`--debian` selects `docker/Dockerfile.debian`; the default is
-`docker/Dockerfile.alpine`.
+Inspects upstream GILDAS/PIIC releases and `abeelen/gildas` Docker Hub
+tags, then prints build and push commands. Archive URLs are supplied
+automatically. `latest` aliases `latest-alpine`; `latest-piic` aliases
+`latest-piic-debian` (PIIC requires glibc, not Alpine/musl).
+`--debian` selects `docker/Dockerfile.debian`; Alpine is the default.
 
 ```bash
 # Missing releases (oldest first; newest gets the latest tags)
@@ -38,22 +35,17 @@ args, and keeps `latest*` per family (`latest-alpine` for GILDAS,
 ./gildas_release.py -v               # -vv for debug
 ```
 
-IMAGER versions are coupled to GILDAS releases (`oct26a` selects
-`IMAGER_VERSION=oct26`). The IMAGER listing is fail-open: if upstream
-is unreachable, the script warns, emits `IMAGER_VERSION=none` with
-`WITH_IMAGER=0`, and the image records
-`abeelen.gildas.imager-version="none"` / `imager-bundled="0"` plus
-`none (not bundled)` in `/etc/imager-version`. A later run rebuilds the
-tag when IMAGER becomes available. `--imager-version none` skips IMAGER
-explicitly; a concrete version pins it without querying upstream.
+IMAGER versions follow GILDAS (`oct26a` selects `oct26`).
+`--imager-version none` skips IMAGER; a concrete version pins it without
+querying upstream. If the IMAGER listing is unreachable, the script
+warns and uses `IMAGER_VERSION=none WITH_IMAGER=0`; labels and
+`/etc/imager-version` record the omission. An unreachable PIIC listing
+likewise warns and produces GILDAS-only commands. CI warnings appear as
+GitHub annotations or GitLab `WARNING:` lines.
 
-PIIC listing is fail-open too: an unreachable tree yields GILDAS-only
-commands instead of an abort, and the next readable run builds the
-`-piic` tags. Missing-tag detection also covers IMAGER/PIIC drift by
-comparing the expected version with the image labels. Archived releases
-are immutable snapshots, matched by tag existence only. Both fail-open
-paths emit CI warnings (a GitHub annotation or a GitLab `WARNING:`
-log line), never silently.
+Later runs detect IMAGER/PIIC version drift using image labels and
+rebuild when components become available. Archived releases are immutable
+snapshots, checked by tag existence only.
 
 With `--execute --log-dir logs`, each build tees output to
 `logs/<tag>.log` and prints only the tail. Offline tests:
@@ -76,21 +68,19 @@ Secrets: `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (Read & Write).
 Previous tags are pre-pulled for layer reuse; runners are pinned to
 `ubuntu-24.04`.
 
-`.github/workflows/sif.yml` converts Hub tags to SIFs (`latest` and
-`latest-piic` by default) and attaches them to the rolling
-`sif-images` GitHub release, rebuilding only when the Hub push is newer
-than the published asset. Run it manually after rebuilt tags; the
-Friday schedule keeps it fresh. Download with:
+`.github/workflows/sif.yml` converts Hub tags (`latest` and `latest-piic`
+by default) to assets on the rolling `sif-images` release, rebuilding
+only when the Hub push is newer. Run it manually after rebuilding tags or
+wait for the Friday schedule:
 
 ```bash
 gh release download sif-images -R abeelen/gildas -p 'gildas-*.sif'
 ```
 
-The same workflow can build one native Alpine SIF on demand (the
-`natif` input; `release` pins one, archived releases included) or on
-schedule when its asset is missing. Native assets accumulate per
-release on the same rolling release; the `.def` files remain the manual
-path for custom builds.
+The workflow also builds native Alpine SIFs on demand (`natif` input,
+optionally pinned with `release`, including archives) or when a scheduled
+asset is missing. Native assets accumulate on the same release; use the
+`.def` files for custom builds.
 
 ## GitLab
 
@@ -114,11 +104,9 @@ singularity pull gildas-latest.sif oras://registry.lam.fr/abeelen/gildas/sif:lat
 singularity pull gildas-latest-piic.sif oras://registry.lam.fr/abeelen/gildas/sif:latest-piic
 ```
 
-SIFs are no longer kept as job artifacts. The job clears `sifs/`,
-pushes each tag, then deletes the local SIF; the `SIF_TAGS` schedule or
-web-pipeline variable builds a subset (default `latest latest-piic`). Because the
-PIIC image does not fit in the runner's `/tmp`,
-`APPTAINER_TMPDIR` / `SINGULARITY_TMPDIR` and the caches point under
-`$CI_PROJECT_DIR` and are cleaned on exit. Override
-`SIF_TMPDIR` / `SIF_CACHEDIR` for larger scratch, and `SIF_MIN_FREE_GB`
-for the preflight space check.
+SIFs are pushed and deleted locally, not kept as job artifacts.
+`SIF_TAGS` selects tags (default `latest latest-piic`). Because PIIC does
+not fit in the runner's `/tmp`, temporary files and caches use
+`$CI_PROJECT_DIR` and are cleaned on exit. Override `SIF_TMPDIR` /
+`SIF_CACHEDIR` for larger scratch or `SIF_MIN_FREE_GB` for the preflight
+space check.

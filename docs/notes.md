@@ -1,48 +1,28 @@
 # Developer notes
 
-Investigation log for this repository. User documentation lives in
-`README.md` and `docs/` (`building.md`, `automation.md`); this file
-records *why* things are the way they are, including dead ends, so
-future work does not re-learn them the hard way.
+Investigation log: rationale and dead ends behind the user documentation.
 
 ## Singularity interactive freezes (Oct 2026) — ROOT CAUSE FOUND
 
-Symptom: `singularity run … mapping [-nw]` prints banner + `MAPPING>`
-prompt, then ignores typing and Ctrl-C; only killing the terminal helps.
-Piped stdin always works; `docker run -it` always works.
+Symptom: `singularity run … mapping [-nw]` prints the prompt but ignores
+typing and Ctrl-C; piped stdin and `docker run -it` work.
 
-Root cause is in GILDAS itself: `kernel/lib/sic/getcar.c`,
-`search_clients()` (called at every SIC program startup) runs
-`setpgrp()`, moving the process into its own group — meant so that
-`kill(0, SIGTERM)` on exit (`sic_kill_all_child_processes`) only hits
-SIC's own children. Under runtimes that make the payload a session
-leader (Docker), `setpgrp()` fails harmlessly (EPERM, ignored) and
-everything works. Under Singularity (payload stays in the caller's
-session), it succeeds — the process leaves the terminal foreground
-group (`pgid == pid ≠ tpgid`, observed live) and its first terminal
-read raises SIGTTIN → frozen in `Tl`/`do_signal_stop`, with the
-terminal typically left in noecho/raw mode (hence invisible typing and
-dead Ctrl-C).
+GILDAS's `kernel/lib/sic/getcar.c` calls `setpgrp()` from
+`search_clients()` at startup, isolating children for `kill(0, SIGTERM)`
+on exit. In Docker the payload is a session leader, so `setpgrp()` fails
+harmlessly with EPERM. In Singularity it succeeds, leaving the foreground
+group (`pgid == pid ≠ tpgid`); the first terminal read raises SIGTTIN
+and stops the process, often with the terminal in noecho/raw mode.
 
-Earlier mislead: a trivial `sleep` payload lands foreground correctly,
-which first suggested the runtime — but re-reading that result, it
-only proves the runtime places *well-behaved* payloads fine; GILDAS
-moves *itself*. Source inspection settled it.
+A foreground `sleep` payload initially misled the investigation: it only
+showed that the runtime places well-behaved payloads correctly.
 
-Fix shipped as `patches/sic-foreground.patch` (applied by
-`docker/Dockerfile.alpine`, `docker/Dockerfile.debian`, and
-`apptainer/gildas-native-alpine.def`; `apptainer/gildas-docker.def`
-inherits the patched image): after `setpgrp()`, restore our own group to
-the foreground
-with `tcsetpgrp()` when stdin is a tty. Safety properties, all
-verified by reading the code (no behavior change except the freeze):
-
-- `kill(0, SIGTERM)` cleanup semantics are untouched (`setpgrp()` still
-  runs; only foreground membership is restored).
-- Session leaders (Docker): `setpgrp()` already failed there, and
-  re-asserting our own group is a no-op.
-- Batch/pipes: `isatty()` false → patch is inert.
-- Missing terminal: `tcsetpgrp()` fails silently, old behavior kept.
+`patches/sic-foreground.patch` restores the process group to the
+foreground with `tcsetpgrp()` when stdin is a tty. Both Dockerfiles and
+the native SIF recipe apply it; the converted SIF inherits it. Cleanup
+semantics are unchanged: `setpgrp()` still runs, Docker's session leader
+is unaffected, pipes skip the patch, and a failed `tcsetpgrp()` leaves
+the old behavior.
 
 Workarounds for pre-fix images: interact through an inner shell
 (`singularity exec … bash`), batch stdin from files/pipes, or
@@ -51,24 +31,19 @@ Workarounds for pre-fix images: interact through an inner shell
 ## SIF builds on GitLab runners (Oct 2026)
 
 - Shared runners: `docker:dind` never starts (no privileged mode).
-- Direct builds fail in sequence: no `newuidmap` → install `uidmap`;
-  `Operation not permitted` → kernel forbids unprivileged user
-  namespaces fleet-wide → `--fakeroot` impossible; `proot` fallback
-  does not trigger (container creation itself needs userns).
-- `docker`-tagged runners: same kernel gate (verified by failure).
-- Consequence: shared/docker runners build Docker images only. SIFs are
-  built by the scheduled `sif-build` job on the dedicated `apptainer`
-  runner instead (optional and non-blocking on default-branch push/web
-  pipelines), with `APPTAINER_TMPDIR` on the build volume because the
-  PIIC rootfs does not fit in the runner's `/tmp`, then pushed to the
-  project container registry as `sif:<tag>` OCI artifacts.
+- Direct builds need `uidmap`, but shared and `docker`-tagged runners
+  forbid unprivileged user namespaces: `--fakeroot` fails and the
+  `proot` fallback cannot start.
+- SIFs therefore use the dedicated `apptainer` runner's `sif-build` job
+  (scheduled, or optional on default-branch push/web pipelines).
+  `APPTAINER_TMPDIR` is on the build volume because PIIC does not fit
+  in `/tmp`; images are pushed as `sif:<tag>` OCI artifacts.
 
 ## Registry lessons (Oct 2026)
 
-- GitLab generic packages API answers 403 to CI_JOB_TOKEN *and* to a
-  project token with `api` scope on this instance → abandoned for SIFs.
-  Use the container registry instead (`sif:<tag>`), not the generic
-  package API (Docker `latest` mirror via `CI_REGISTRY_*` works fine).
+- GitLab generic packages API returns 403 to `CI_JOB_TOKEN` and project
+  tokens with `api` scope. Use the container registry (`sif:<tag>`);
+  the Docker `latest` mirror via `CI_REGISTRY_*` also works.
 - Plain `oras push` stamps `artifactType:
   application/vnd.unknown.artifact.v1`, which strict registries reject
   at manifest level; `singularity push` omits it (verified layout by
@@ -81,10 +56,8 @@ Workarounds for pre-fix images: interact through an inner shell
 
 ## Native builds gotchas (Oct 2026)
 
-- Host env never reaches `%post`: only `SINGULARITYENV_*` propagates
-  (verified with a minimal def). Plain `VAR=...` prefixes are silently
-  dropped, then `set -u` aborts — the Alpine native recipe was missing
-  the `:=` defaults that the older recipe had.
+- Only `SINGULARITYENV_*` propagates host values to `%post`; plain
+  `VAR=...` is dropped and `set -u` can abort if defaults are missing.
 - Never glob `/tmp` or `/var/tmp` in `%post` cleanup: under
   `singularity build` those hold the builder's own busy mounts and `rm`
   aborts on them (killed a full compile at the trim step; reproduced

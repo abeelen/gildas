@@ -4,6 +4,7 @@ libx11
 libpng
 fftw
 gtk+2.0
+font-dejavu
 python3
 ipython
 py3-pip
