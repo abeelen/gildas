@@ -628,7 +628,11 @@ def get_build_commands(missing_only=False, dockerfile="docker/Dockerfile.alpine"
         # Skip Alpine PIIC: PIIC is a pre-built glibc binary, not compatible with Alpine/musl
         if alpine and pl:
             continue
-        cmds += get_release_build_commands(rel, missing_only, dockerfile, gl, sets, pl, include_archive, archive_gildas, imager_version)
+        got = get_release_build_commands(rel, missing_only, dockerfile, gl, sets, pl, include_archive, archive_gildas, imager_version)
+        if not include_archive and rel not in sets.gildas:
+            # archived GILDAS is only pulled in to pair with a main-tree PIIC
+            got = [c for c in got if c.section == SECTION_WITH_PIIC]
+        cmds += got
     return cmds
 
 
@@ -880,7 +884,7 @@ def main(release_name=None, verbose=0, force=False, debian=False, piic_only=Fals
     dockerfile = "docker/Dockerfile.debian" if debian else "docker/Dockerfile.alpine"
     if natif and debian:
         logger.warning("--debian has no native equivalent; using the Alpine native recipe")
-    archive_gildas = include_archive or piic_only
+    archive_gildas = include_archive or piic_only or debian
     if not release_name:
         return print_missing_build_commands(force, dockerfile, execute, include_archive, singularity, natif, imager_version, piic_only, archive_gildas, log_dir)
     sets = _load_release_sets(include_archive, archive_gildas)
