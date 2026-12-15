@@ -383,7 +383,7 @@ def test_imager_stale_matrix(monkeypatch):
         ({"abeelen.gildas.imager-bundled": "0"}, "oct26", True),
     ]
     for labels, expected, stale in cases:
-        monkeypatch.setattr(gr, "_image_labels", lambda tag: labels)
+        monkeypatch.setattr("gildas_release._image_labels", lambda tag: labels)
         assert gr._imager_stale("oct26a", expected) is stale
 
 
@@ -400,7 +400,7 @@ def test_piic_stale_matrix(monkeypatch):
         ({"abeelen.gildas.piic-version": "none"}, "none", False),
     ]
     for labels, expected, stale in cases:
-        monkeypatch.setattr(gr, "_image_labels", lambda tag: labels)
+        monkeypatch.setattr("gildas_release._image_labels", lambda tag: labels)
         assert gr._piic_stale("jul26a-piic-alpine", expected) is stale
 
 
@@ -491,7 +491,7 @@ def test_stale_check_only_for_main_releases(monkeypatch):
         archived_gildas=["mar26a"],
         archived_piic=["mar26a"],
     )
-    monkeypatch.setattr(gr, "_image_labels", lambda tag: {"abeelen.gildas.imager-version": "old"})
+    monkeypatch.setattr("gildas_release._image_labels", lambda tag: {"abeelen.gildas.imager-version": "old"})
     cmds = get_release_build_commands(
         "mar26a", missing_only=True, sets=sets, include_archive=True, imager_version="new"
     )
@@ -549,3 +549,23 @@ def test_execute_log_paths(monkeypatch, tmp_path):
     seen.clear()
     gr._print_command_sections(cmds, False, True, False, None)
     assert seen and all(log is None for _, log in seen)
+
+
+def test_dafs_build_arg_only_on_newest_piic(monkeypatch):
+    sets = make_sets(piic=["jul26a", "nov26a"], gildas=["jul26a", "nov26a"], dafs="dec26a")
+    deb = "docker/Dockerfile.debian"
+    newest = get_release_build_commands("nov26a", False, deb, True, sets)
+    older = get_release_build_commands("jul26a", False, deb, True, sets)
+    assert any("PIIC_DAFS_VERSION=dec26a" in c.command for c in newest if c.section == "with-piic")
+    assert not any("PIIC_DAFS_VERSION" in c.command for c in older)
+
+
+def test_dafs_stale_triggers_rebuild(monkeypatch):
+    sets = make_sets(piic=["nov26a"], gildas=["nov26a"], dafs="dec26a", tags=["nov26a-piic-debian"])
+    labels = {"abeelen.gildas.piic-version": "nov26a", "abeelen.gildas.imager-version": "last", "abeelen.gildas.piic-dafs-version": "nov26a"}
+    monkeypatch.setattr("gildas_release._image_labels", lambda tag: labels)
+    cmds = get_release_build_commands("nov26a", True, "docker/Dockerfile.debian", True, sets)
+    assert [c.stale_dafs for c in cmds if c.section == "with-piic"] == [True]
+    labels["abeelen.gildas.piic-dafs-version"] = "dec26a"
+    cmds = get_release_build_commands("nov26a", True, "docker/Dockerfile.debian", True, sets)
+    assert not [c for c in cmds if c.section == "with-piic"]

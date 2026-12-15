@@ -65,8 +65,9 @@ def gildas_release(package: str, archive: bool = False) -> List[str]:
     Parameters
     ----------
     package : str
-        ``"gildas"`` (``gildas-src-*`` tarballs) or ``"piic"``
-        (``piic-exe-*`` tarballs).
+        ``"gildas"`` (``gildas-src-*`` tarballs), ``"piic"``
+        (``piic-exe-*`` tarballs) or ``"dafs"`` (``piic-dafs-*``
+        calibration tarballs, main tree only).
     archive : bool, optional
         Query the archive tree instead of the main distribution tree.
 
@@ -82,11 +83,11 @@ def gildas_release(package: str, archive: bool = False) -> List[str]:
     requests.HTTPError
         If the upstream request fails.
     """
-    prefix = {"gildas": "gildas-src", "piic": "piic-exe"}.get(package)
+    prefix = {"gildas": "gildas-src", "piic": "piic-exe", "dafs": "piic-dafs"}.get(package)
     if prefix is None:
         raise ValueError(f"Unknown package '{package}'")
     url = GILDAS_MAIN_URL + "/"
-    if archive:
+    if archive and package != "dafs":
         url = GILDAS_ARCHIVE_URL if package == "gildas" else PIIC_ARCHIVE_URL
     out = set()
     for href in _anchors(url):
@@ -262,6 +263,28 @@ def _piic_stale(tag: str, expected: str) -> bool:
     return bool(rec) and rec != expected and rec != PIIC_NONE
 
 
+def _dafs_stale(tag: str, expected: str) -> bool:
+    """True if published tag bundles a different PIIC dafs than ``expected`` (fail-open: False).
+
+    ``expected`` is empty when no dafs applies; images built before dafs
+    support carry no ``abeelen.gildas.piic-dafs-version`` label and are
+    rebuilt once a dafs exists.
+    """
+    if not expected:
+        return False
+    labels = _image_labels(tag)
+    if labels is None:
+        return False
+    return labels.get("abeelen.gildas.piic-dafs-version", "") != expected
+
+
+def _dafs_for(release: str, sets: "ReleaseSets") -> str:
+    """Dafs release to overlay on ``release``: only the newest main-tree PIIC gets it."""
+    if sets.dafs and sets.piic and release == max(sets.piic, key=_release_sort_key):
+        return sets.dafs
+    return ""
+
+
 def _docker_tags() -> List[str]:
     """All Hub tags (follows pagination)."""
     tags, url = [], f"https://registry.hub.docker.com/v2/repositories/{DOCKER_REPO}/tags/?page_size=100"
@@ -311,12 +334,15 @@ class ReleaseSets:
         Main-tree PIIC releases.
     archived_piic : list of str
         Archive-only PIIC releases.
+    dafs : str
+        Newest ``piic-dafs-*`` release (empty when none/unreachable).
     """
     tags: List[str]
     gildas: List[str]
     archived_gildas: List[str]
     piic: List[str]
     archived_piic: List[str]
+    dafs: str = ""
 
     def all_releases(self):
         return sorted(set(self.gildas) | set(self.archived_gildas) | set(self.piic) | set(self.archived_piic), key=_release_sort_key)
@@ -332,7 +358,7 @@ def _load_release_sets_uncached(include_archive=False, archive_gildas=False) -> 
     need_g = include_archive or archive_gildas
     with ThreadPoolExecutor(max_workers=5) as p:
         jobs = {"tags": p.submit(_docker_tags), "gildas": p.submit(gildas_release, "gildas"),
-                "piic": p.submit(gildas_release, "piic")}
+                "piic": p.submit(gildas_release, "piic"), "dafs": p.submit(gildas_release, "dafs")}
         if need_g:
             jobs["ag"] = p.submit(gildas_release, "gildas", True)
         if include_archive:
@@ -351,7 +377,9 @@ def _load_release_sets_uncached(include_archive=False, archive_gildas=False) -> 
                 _ci_warning("PIIC not bundled", msg)
                 return []
 
-        return ReleaseSets(result("tags"), result("gildas"), result("ag"), piic_result("piic"), piic_result("ap"))
+        dafs = piic_result("dafs")
+        newest = max(dafs, key=_release_sort_key) if dafs else ""
+        return ReleaseSets(result("tags"), result("gildas"), result("ag"), piic_result("piic"), piic_result("ap"), newest)
 
 
 @functools.lru_cache(maxsize=8)
@@ -383,6 +411,8 @@ class BuildCommand:
         Published tag bundles an outdated IMAGER.
     stale_piic : bool, optional
         Published tag should bundle PIIC but does not.
+    stale_dafs : bool, optional
+        Published tag bundles a different PIIC dafs than the newest one.
     """
     section: str
     release: str
@@ -391,6 +421,7 @@ class BuildCommand:
     alpine: bool = False
     stale_imager: bool = False
     stale_piic: bool = False
+    stale_dafs: bool = False
 
 
 @dataclass
@@ -434,7 +465,7 @@ def _docker_build_push(main_tag, latest_tag, middle, dockerfile, tag_latest, ali
     return f"{build} && {' && '.join(f'docker push {DOCKER_REPO}:{t}' for t in tags)}"
 
 
-def _docker_cmd(gildas, agildas, piic, apiic, release, *, with_piic, dockerfile, tag_latest, imager) -> str | None:
+def _docker_cmd(gildas, agildas, piic, apiic, release, *, with_piic, dockerfile, tag_latest, imager, dafs="") -> str | None:
     """Shared docker builder; None when a needed tarball is missing."""
     try:
         g_arg = _build_arg_for_release(release, gildas, agildas, "GILDAS_URL", GILDAS_ARCHIVE_URL, "gildas")
@@ -453,6 +484,8 @@ def _docker_cmd(gildas, agildas, piic, apiic, release, *, with_piic, dockerfile,
     if imager == IMAGER_NONE:
         imager_args.append("--build-arg WITH_IMAGER=0")
     piic_args = [f"--build-arg PIIC_VERSION={shlex.quote(release)}"] if with_piic else []
+    if with_piic and dafs:
+        piic_args.append(f"--build-arg PIIC_DAFS_VERSION={shlex.quote(dafs)}")
     return _docker_build_push(main, latest, ["--target " + target, g_arg, p_arg, f"--build-arg release={shlex.quote(release)}", *imager_args, *piic_args], dockerfile, tag_latest, alias)
 
 
@@ -548,15 +581,17 @@ def get_release_build_commands(release_name, missing_only=False, dockerfile="doc
         # Skip Alpine PIIC: PIIC is a pre-built glibc binary, not compatible with Alpine/musl
         if alpine and with_piic:
             continue
-        cmd = _docker_cmd(sets.gildas, ag, sets.piic, ap, release_name, with_piic=with_piic, dockerfile=dockerfile, tag_latest=latest, imager=expected)
+        dafs = _dafs_for(release_name, sets) if with_piic else ""
+        cmd = _docker_cmd(sets.gildas, ag, sets.piic, ap, release_name, with_piic=with_piic, dockerfile=dockerfile, tag_latest=latest, imager=expected, dafs=dafs)
         if not cmd:
             continue
         c = BuildCommand(section, release_name, False, cmd, alpine)
         tag = _image_tag(c)
         c = BuildCommand(section, release_name, tag in sets.tags, cmd, alpine,
                          fresh and tag in sets.tags and _imager_stale(tag, expected),
-                         with_piic and release_name in sets.piic and tag in sets.tags and _piic_stale(tag, release_name))
-        if not missing_only or not c.in_dockerhub or c.stale_imager or c.stale_piic:
+                         with_piic and release_name in sets.piic and tag in sets.tags and _piic_stale(tag, release_name),
+                         with_piic and tag in sets.tags and _dafs_stale(tag, dafs))
+        if not missing_only or not c.in_dockerhub or c.stale_imager or c.stale_piic or c.stale_dafs:
             out.append(c)
     return out
 
@@ -708,6 +743,8 @@ def _format_comment(cmd: BuildCommand) -> str:
             missing.append("IMAGER outdated")
         if cmd.stale_piic:
             missing.append("PIIC missing")
+        if cmd.stale_dafs:
+            missing.append("PIIC dafs outdated")
         if missing:
             return f"{base} but {' and '.join(missing)}, rebuilding :"
         return f"{base} {tail}"

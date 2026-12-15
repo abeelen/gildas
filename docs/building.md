@@ -61,6 +61,19 @@ authoritative). `WITH_PIIC=0` skips the download explicitly;
 records, so `gildas_release.py` can later detect a PIIC-less tag and
 rebuild it once the tarball appears.
 
+**PIIC dafs.** IRAM sometimes ships updated calibration files as
+`piic-dafs-<version>.tar.xz` (its version can differ from the PIIC one,
+e.g. dafs `dec26a` with PIIC `nov26a`). `gildas_release.py` picks the newest
+one on the main tree and passes `--build-arg PIIC_DAFS_VERSION=<version>` for
+the newest PIIC release only; the Dockerfile extracts it over
+`/piic-exe-<release>/dafs/`. The image records it in the label
+`abeelen.gildas.piic-dafs-version` and in `/etc/piic-dafs-version`
+(`none (not bundled)` when absent). When a published `-piic` tag carries a
+different dafs label, the next scheduled GitHub/GitLab run reports
+"PIIC dafs outdated" and rebuilds it; to force it now, run the pipeline with
+`RELEASE=<piic release>`, `DEBIAN=1`, `PIIC=1`. Check a SIF with
+`singularity inspect` or `docker inspect` on that label.
+
 SIFs converted from these images inherit the same `abeelen.gildas.*`
 labels. Native SIF builds write them from `%post` as well (through
 `APPTAINER_LABELS` / `SINGULARITY_LABELS`), so the Docker, converted-SIF,
