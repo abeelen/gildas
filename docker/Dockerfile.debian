@@ -183,8 +183,6 @@ ARG PIIC_URL=https://www.iram.fr/~gildas/dist
 ENV PIIC_URL=$PIIC_URL
 ARG PIIC_VERSION=${release}
 ARG WITH_PIIC=1
-# Optional piic-dafs-<version>.tar.xz calibration files, overlaid on the PIIC dafs/ tree.
-ARG PIIC_DAFS_VERSION=
 
 WORKDIR /
 
@@ -194,20 +192,24 @@ RUN set -eux -o pipefail; \
     if [ "${WITH_PIIC}" != "1" ]; then \
       echo "Skipping PIIC (WITH_PIIC=${WITH_PIIC})" >&2; \
       echo "none (not bundled)" > /etc/piic-version; \
-      echo "none (not bundled)" > /etc/piic-dafs-version; \
     elif curl -fSL --retry 3 --connect-timeout 20 "$PIIC_URL/piic-exe-$release.tar.xz" -o "/tmp/piic-exe-$release.tar.xz"; then \
       tar xJf "/tmp/piic-exe-$release.tar.xz" && rm -f "/tmp/piic-exe-$release.tar.xz"; \
       echo "$release" > /etc/piic-version; \
-      if [ -n "${PIIC_DAFS_VERSION}" ]; then \
-        curl -fSL --retry 3 --connect-timeout 20 "$PIIC_URL/piic-dafs-${PIIC_DAFS_VERSION}.tar.xz" -o /tmp/piic-dafs.tar.xz; \
-        tar xJf /tmp/piic-dafs.tar.xz -C "/piic-exe-$release" && rm -f /tmp/piic-dafs.tar.xz; \
-        echo "${PIIC_DAFS_VERSION}" > /etc/piic-dafs-version; \
-      else \
-        echo "none (not bundled)" > /etc/piic-dafs-version; \
-      fi; \
     else \
       echo "WARNING: no piic-exe-$release.tar.xz at $PIIC_URL, skipping PIIC layer" >&2; \
       echo "none (not bundled)" > /etc/piic-version; \
+    fi
+
+# Optional piic-dafs-<version>.tar.xz calibration files, overlaid on the PIIC
+# dafs/ tree. Kept in its own layer (and ARG declared after the PIIC layer) so
+# a new dafs does not invalidate the cached PIIC download.
+ARG PIIC_DAFS_VERSION=
+RUN set -eux -o pipefail; \
+    if [ -n "${PIIC_DAFS_VERSION}" ] && [ "$(cat /etc/piic-version)" = "$release" ]; then \
+      curl -fSL --retry 3 --connect-timeout 20 "$PIIC_URL/piic-dafs-${PIIC_DAFS_VERSION}.tar.xz" -o /tmp/piic-dafs.tar.xz; \
+      tar xJf /tmp/piic-dafs.tar.xz -C "/piic-exe-$release" && rm -f /tmp/piic-dafs.tar.xz; \
+      echo "${PIIC_DAFS_VERSION}" > /etc/piic-dafs-version; \
+    else \
       echo "none (not bundled)" > /etc/piic-dafs-version; \
     fi
 
